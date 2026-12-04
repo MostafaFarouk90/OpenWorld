@@ -288,8 +288,16 @@ function makePorts(ctx: GameContext, ui: {
       if (p && p.level < 2) p.grantXp(p.xpToNext(), 'tutorial.t13');
     },
     grantItems: (sourceId, items) => ctx.events.emit('loot.granted', { sourceId, items }),
-    equip: (id) => void svc.get('inventory')?.equip(id),
-    resetToStarterKit: () => svc.get('inventory')?.reset(STARTER_KIT),
+    // G3: a Second Hearth keeps the carried gear on (the Kettlewick skip's T12 reward would put the Squire's sword on).
+    equip: (id) => {
+      if ((svc.get('ngPlus')?.cycle() ?? 0) > 0) return;
+      void svc.get('inventory')?.equip(id);
+    },
+    // G3: a Second Hearth carries its gear, so its automatic Kettlewick start keeps the bag as it is.
+    resetToStarterKit: () => {
+      if ((svc.get('ngPlus')?.cycle() ?? 0) > 0) return;
+      svc.get('inventory')?.reset(STARTER_KIT);
+    },
     hasConsumable: () => {
       const inv = svc.get('inventory');
       return !inv || inv.count('healing-flask') + inv.count('hearth-bread') > 0;
@@ -534,6 +542,11 @@ const tutorial: GamePlugin = {
         director.begin(query.mode, query.at);
         return;
       }
+      // G3: a Second Hearth skips the start screen and takes "Skip to Kettlewick" (design 12.5; taste call G3-2).
+      if ((ctx.services.get('ngPlus')?.cycle() ?? 0) > 0) {
+        director.begin('kettlewick');
+        return;
+      }
       if (!d) return;
       const prompts = ctx.services.get('prompts');
       const widget = createStartScreen({
@@ -577,7 +590,10 @@ const tutorial: GamePlugin = {
       if (id && !a) wired.ports.warn(`[tutorial] beacon target ${id} has no anchor`);
       return a ? { x: a.position.x, y: a.position.y, z: a.position.z } : null;
     };
-    const unprovide = ctx.services.provide('tutorial', { target: beaconTarget });
+    const unprovide = ctx.services.provide('tutorial', {
+      target: beaconTarget,
+      skipBeatActive: () => director.beat !== null && !director.restartInFlight,
+    });
     const beacon = new TutorialBeacon({
       scene: ctx.scene,
       doc: d,

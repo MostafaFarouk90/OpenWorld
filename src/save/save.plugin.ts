@@ -9,7 +9,7 @@ import { createContinueModal } from './ContinueModal';
 import { devJumpBoot } from './devJump';
 import { SLOT_MANUAL, SaveManager, type ApplyReport } from './SaveManager';
 import { parseSave, type SaveFile } from './SaveSchema';
-import type { SaveService } from './service';
+import type { BootChoice, SaveService } from './service';
 import './service';
 import { IndexedDbSaveStore, MemorySaveStore } from './SaveStore';
 import { SAVE_STRINGS_EN } from './strings.en';
@@ -108,9 +108,21 @@ const save: GamePlugin = {
 
     const manager = new SaveManager({ ports, store: new IndexedDbSaveStore(), createFallbackStore: () => new MemorySaveStore() });
     // The IndexedDB read runs while the other plugins are still setting up.
+    // G3: the parked world (a Second Hearth's other save) is read with the boot save, before the boot decision.
+    // Only a boot with a usable save waits for it (its modal may offer the parked world); the others settle as before.
+    let parked: SaveFile | null = null;
+    let parkedOccupied = false;
+    let parkedRead = false;
     const bootRead = manager.continue();
     let boot: Awaited<typeof bootRead> | null = null;
     void bootRead.then((r) => (boot = r));
+    void bootRead
+      .then(async () => {
+        parked = await manager.readParked();
+        parkedOccupied = await manager.hasParked();
+      })
+      .finally(() => (parkedRead = true));
+    const bootChoices: BootChoice[] = [];
     if (typeof navigator !== 'undefined') void navigator.storage?.persist?.().catch(() => undefined);
 
     // Saves stay locked from boot until the boot decision (Continue, New Game, or no save) has settled,
@@ -185,10 +197,43 @@ const save: GamePlugin = {
         return r.ok;
       },
       suspend: (reason) => suspensions.suspend(reason),
+      canSaveNow: () => !loading && !manager.isProtected && ports.gameplaySafe().safe,
       checkpoint: (reason) => {
         ports.log('info', `save: checkpoint (${reason})`);
         return manager.checkpoint();
       },
+      addBootChoice: (choice) => {
+        bootChoices.push(choice);
+        return () => {
+          const i = bootChoices.indexOf(choice);
+          if (i >= 0) bootChoices.splice(i, 1);
+        };
+      },
+      bootFile: () => (boot?.ok === true && !consumed ? boot.file : null),
+      parkedFile: () => parked,
+      parkedOccupied: () => parkedOccupied || parked !== null,
+      switchWorld: async (away, next) => {
+        const atBoot = !consumed;
+        consumed = true;
+        // Saves stay locked through the switch: in game until the page reloads (a timer, zone or `pagehide` exit save
+        // would otherwise write the world being left over the new save, review finding 1); at boot until the apply settles.
+        manager.beginLoad();
+        loading = true;
+        const r = await manager.park(away, next);
+        if (!r.ok) {
+          // Nothing was written: back to the world being left (at boot, apply the boot save as Continue does, so a default
+          // world never autosaves over the real one; review finding 2).
+          if (atBoot) return applyFile(away, SLOT_MANUAL).then(() => false);
+          loading = false;
+          manager.endLoad();
+          return false;
+        }
+        parked = away;
+        parkedOccupied = true;
+        if (atBoot) return applyFile(next, SLOT_MANUAL);
+        return true;
+      },
+      snapshotFile: () => (loading ? null : manager.snapshotFile()),
     };
     ctx.services.provide('save', service);
     clearSuspensions = () => suspensions.clear();
@@ -197,6 +242,7 @@ const save: GamePlugin = {
     let bootHandled = false;
     const handleBoot = () => {
       if (bootHandled || !boot) return;
+      if (boot.ok && !parkedRead) return;
       bootHandled = true;
       // A dev `?act1=`, `?act2=` or `?bellows=1` jump holds saves for the whole session, so it starts fresh without clearing
       // the real save. A refused one (a bad id, a bad class) holds them here instead: the jump plugin returned before its
@@ -214,7 +260,13 @@ const save: GamePlugin = {
         void service.newGame();
         return;
       }
-      if (params.has('continue') && boot.ok) {
+      // G3: `?switched` is the reload after a world switch (a Second Hearth begun in game): Continue once, then drop it.
+      if (params.has('switched') && typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('switched');
+        window.history.replaceState(null, '', url.toString());
+      }
+      if ((params.has('continue') || params.has('switched')) && boot.ok) {
         void loadSequence();
         return;
       }
@@ -229,8 +281,19 @@ const save: GamePlugin = {
         hold();
         closeModal?.();
       };
+      const extra = bootChoices
+        .filter((c) => {
+          try {
+            return c.when();
+          } catch (err) {
+            console.warn(`save: boot choice ${c.id} failed`, err);
+            return false;
+          }
+        })
+        .map((c) => ({ id: c.id, labelKey: c.labelKey, confirmKey: c.confirmKey, onSelect: () => (finish(), c.run()) }));
       const widget = createContinueModal({
         hasSave: boot.ok,
+        extra,
         storageUnavailable: unavailable || manager.isUsingFallback,
         saveProblem: problem,
         t: (k, p) => ctx.strings.t(k, p),

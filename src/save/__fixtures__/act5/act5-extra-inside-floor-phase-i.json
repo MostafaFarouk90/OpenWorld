@@ -7,6 +7,17 @@
       },
       "version": 1
     },
+    "cinderlands": {
+      "data": {
+        "bests": [],
+        "embers": 0,
+        "hearth": {},
+        "mastery": {},
+        "maxHeat": 1,
+        "runs": 0
+      },
+      "version": 1
+    },
     "classes": {
       "data": {
         "drills": {
@@ -1722,6 +1733,13 @@
           "z": 1375
         },
         "stamina": 130
+      },
+      "version": 1
+    },
+    "ngplus": {
+      "data": {
+        "cycle": 0,
+        "endingsSeen": []
       },
       "version": 1
     },

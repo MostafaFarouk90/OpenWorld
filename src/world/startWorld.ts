@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { leaveGuardActive } from './leaveGuard';
 import { COMBAT, KNIGHT, TERRAIN, WORLD } from '../config/constants';
 import { GameLoop } from '../core/GameLoop';
 import { Renderer } from '../rendering/Renderer';
@@ -6,6 +7,7 @@ import { ThirdPersonCamera } from '../rendering/ThirdPersonCamera';
 import { NearFade } from '../rendering/nearFade';
 import { PhysicsWorld } from '../physics/PhysicsWorld';
 import { InputManager } from '../input/InputManager';
+import '../input/gamepad/services';
 import { TerrainManager } from '../terrain/TerrainManager';
 import { AssetLoader } from '../assets';
 import { AudioManager, proceduralSounds } from '../audio';
@@ -85,6 +87,8 @@ export async function startWorld(container: HTMLElement): Promise<void> {
   });
   // Core services exist before any plugin sets up; audio is provided while still locked.
   if (audio) game.ctx.services.provide('audio', audio);
+  // G2: the gamepad (polled by the gamepad plugin each frame and by InputManager each tick).
+  game.ctx.services.provide('gamepad', { pad: input.pad, bindings: input.padBindings });
   {
     const actors = game.ctx.actors;
     // NPCs and enemies have no collider the camera ray can hit: keep it out of their bodies too.
@@ -111,7 +115,7 @@ export async function startWorld(container: HTMLElement): Promise<void> {
     ctx.systems.add({ id: 'world.blockingDummies', fixedPhase: 'afterCombat', order: 50, fixedUpdate: (dt) => dummies.updateBlocking(dt) });
   }
   const { strings, hud, events } = game.ctx;
-  const overlay = createOverlay(hud, strings, input.bindings);
+  const overlay = createOverlay(hud, strings, input.bindings, () => input.pad.active);
   const damageNumbers = new DamageNumberSprites(scene);
   const params = new URLSearchParams(window.location.search);
   if (params.has('debug')) installDebugKeys(world);
@@ -196,6 +200,7 @@ function installLeaveGuard(strings: StringTable): void {
   if (leaveGuardInstalled) return;
   leaveGuardInstalled = true;
   window.addEventListener('beforeunload', (e) => {
+    if (!leaveGuardActive()) return;
     e.preventDefault();
     // Older browsers show a dialog only when returnValue is set.
     e.returnValue = strings.t('core.leaveGuard');
@@ -289,7 +294,7 @@ interface Overlay {
 }
 
 /** Status, error, hit counter and controls hint as a HUD widget in the top-left slot. */
-function createOverlay(hud: Game['ctx']['hud'], strings: StringTable, bindings: InputBindings): Overlay {
+function createOverlay(hud: Game['ctx']['hud'], strings: StringTable, bindings: InputBindings, padActive?: () => boolean): Overlay {
   const panel = document.createElement('div');
   panel.style.cssText =
     'max-width:min(560px,calc(100vw - 24px));pointer-events:none;' +
@@ -303,6 +308,17 @@ function createOverlay(hud: Game['ctx']['hud'], strings: StringTable, bindings: 
   hud.mount('top-left', { id: 'core.overlay', element: panel, order: 0 });
   const refreshControls = (): void => {
     const g = (a: Parameters<InputBindings['glyph']>[0]) => bindings.glyph(a);
+    // G2: with the controller in use the four move keys are one stick.
+    if (padActive?.()) {
+      help.textContent = strings.t('core.controlsPad', {
+        sprint: g('sprint'),
+        jump: g('jump'),
+        attack: g('attack1'),
+        heavy: g('attack2'),
+        interact: g('interact'),
+      });
+      return;
+    }
     help.textContent = strings.t('core.controls', {
       forward: g('moveForward'),
       left: g('moveLeft'),
